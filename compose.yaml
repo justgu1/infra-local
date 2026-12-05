@@ -1,0 +1,159 @@
+name: infra-local
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  traefik:
+    <<: *service
+    image: traefik:v3.7
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=dev-infra-pessoal
+      - --entrypoints.web.address=:80
+      - --api.dashboard=true
+      - --ping=true
+    ports:
+      - "127.0.0.1:80:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [infra]
+    healthcheck:
+      test: [CMD, traefik, healthcheck, --ping]
+      interval: 5s
+      retries: 20
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.traefik.rule: Host(`traefik.test`)
+      traefik.http.routers.traefik.service: api@internal
+
+  postgres:
+    <<: *service
+    image: pgvector/pgvector:pg17
+    command: [postgres, -c, max_connections=150, -c, shared_buffers=256MB, -c, work_mem=4MB]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?rode ./up.sh}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks:
+      infra: { aliases: [infra-postgres] }
+    healthcheck:
+      # -h força TCP: durante a inicialização o servidor só atende no socket
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 3s
+      retries: 40
+
+  redis:
+    <<: *service
+    image: redis:8.0-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?rode ./up.sh}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    # os usuários por projeto ficam no aclfile; a linha do usuário padrão segue o .env
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        f=/data/users.acl
+        touch "$$f"
+        { echo "user default on >$$REDIS_PASSWORD ~* &* +@all"; grep -v '^user default ' "$$f" || true; } > "$$f.tmp"
+        mv "$$f.tmp" "$$f"
+        chown redis:redis "$$f"
+        exec docker-entrypoint.sh redis-server --aclfile "$$f" --appendonly yes --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis:/data
+    networks:
+      infra: { aliases: [infra-redis] }
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      retries: 40
+
+  minio:
+    <<: *service
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r3
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?rode ./up.sh}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?rode ./up.sh}
+    volumes:
+      - minio:/bitnami/minio/data
+    networks:
+      infra: { aliases: [infra-minio] }
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.minio-s3.rule: Host(`s3.minio.test`)
+      traefik.http.routers.minio-s3.service: minio-s3
+      traefik.http.services.minio-s3.loadbalancer.server.port: "9000"
+
+  # a imagem do MinIO não traz console; é um serviço separado, como em produção
+  minio-console:
+    <<: *service
+    image: bitnamilegacy/minio-object-browser:2.0.2-debian-12-r3
+    command: [server, --host, 0.0.0.0, --port, "9090"]
+    environment:
+      CONSOLE_MINIO_SERVER: http://infra-minio:9000
+    networks: [infra]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.minio-console.rule: Host(`minio.test`)
+      traefik.http.services.minio-console.loadbalancer.server.port: "9090"
+
+  rustfs:
+    <<: *service
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - rustfs:/data
+    networks:
+      infra: { aliases: [infra-rustfs] }
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.rustfs-s3.rule: Host(`s3.rustfs.test`)
+      traefik.http.routers.rustfs-s3.service: rustfs-s3
+      traefik.http.services.rustfs-s3.loadbalancer.server.port: "9000"
+      traefik.http.routers.rustfs-console.rule: Host(`rustfs.test`)
+      traefik.http.routers.rustfs-console.service: rustfs-console
+      traefik.http.services.rustfs-console.loadbalancer.server.port: "9001"
+
+  mailpit:
+    <<: *service
+    image: axllent/mailpit:v1.34
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:1025:1025"
+    volumes:
+      - mailpit:/data
+    networks:
+      infra: { aliases: [infra-mailpit] }
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.mailpit.rule: Host(`mail.test`)
+      traefik.http.services.mailpit.loadbalancer.server.port: "8025"
+
+volumes:
+  postgres:
+  redis:
+  minio:
+  rustfs:
+  mailpit:
+
+networks:
+  infra:
+    name: dev-infra-pessoal
+    external: true

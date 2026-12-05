@@ -1,0 +1,28 @@
+# Modelo de projeto: o Traefik entrega o domínio ao nginx do projeto, que expõe
+# o app e somente as rotas de API declaradas como públicas.
+name: hello
+
+services:
+  web:
+    image: nginx:1.30-alpine
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../../nginx/proxy.conf:/etc/nginx/snippets/proxy.conf:ro
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+    networks: [default, infra]
+    depends_on: [api]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: dev-infra-pessoal
+      traefik.http.routers.hello.rule: Host(`hello.test`)
+      traefik.http.services.hello.loadbalancer.server.port: "80"
+
+  # a API fica só na rede do projeto
+  api:
+    image: traefik/whoami:v1.11
+    networks: [default]
+
+networks:
+  infra:
+    name: dev-infra-pessoal
+    external: true

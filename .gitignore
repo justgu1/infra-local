@@ -1,0 +1,5 @@
+# segredos locais e dados de cada projeto
+.env
+.env.*
+!.env.example
+projects/
