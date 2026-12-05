@@ -23,6 +23,7 @@ Requer Linux ou WSL2 com Docker Engine e Compose.
 
 ```bash
 ./up.sh                      # sobe tudo; repetir é seguro
+./up.sh --watch              # idem, e acompanha os logs (Ctrl+C não para os containers)
 ./provision.sh meu-projeto   # cria o que o projeto precisa; repetir é seguro
 ```
 
